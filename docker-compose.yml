@@ -1,0 +1,186 @@
+# ============================================
+# ShopStream - Microservices Docker Compose
+# ============================================
+# Services: Nginx, Frontend, Product API, Order API,
+#           PostgreSQL, Redis, RabbitMQ
+# ============================================
+
+version: '3.8'
+
+services:
+
+  # ─────────────────────────────────────────
+  # 🐘 PostgreSQL - Primary Database
+  # ─────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: shopstream-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - shopstream-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ─────────────────────────────────────────
+  # ⚡ Redis - Caching Layer
+  # ─────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: shopstream-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - shopstream-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────
+  # 🐰 RabbitMQ - Message Queue
+  # ─────────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: shopstream-rabbitmq
+    restart: always
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
+    ports:
+      - "5672:5672"     # AMQP protocol
+      - "15672:15672"   # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - shopstream-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ─────────────────────────────────────────
+  # 📦 Product Service - Microservice
+  # ─────────────────────────────────────────
+  product-service:
+    build:
+      context: ./product-service
+      dockerfile: Dockerfile
+      target: production
+    container_name: shopstream-product-service
+    restart: always
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      PRODUCT_SERVICE_PORT: ${PRODUCT_SERVICE_PORT}
+      NODE_ENV: ${NODE_ENV}
+    ports:
+      - "5001:5001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - shopstream-network
+
+  # ─────────────────────────────────────────
+  # 🛒 Order Service - Microservice
+  # ─────────────────────────────────────────
+  order-service:
+    build:
+      context: ./order-service
+      dockerfile: Dockerfile
+      target: production
+    container_name: shopstream-order-service
+    restart: always
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL}
+      RABBITMQ_URL: ${RABBITMQ_URL}
+      ORDER_SERVICE_PORT: ${ORDER_SERVICE_PORT}
+      NODE_ENV: ${NODE_ENV}
+    ports:
+      - "5002:5002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - shopstream-network
+
+  # ─────────────────────────────────────────
+  # ⚛️ Frontend - React Application
+  # ─────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: production
+    container_name: shopstream-frontend
+    restart: always
+    ports:
+      - "3000:3000"
+    depends_on:
+      - product-service
+      - order-service
+    networks:
+      - shopstream-network
+
+  # ─────────────────────────────────────────
+  # 🌐 Nginx - Reverse Proxy / API Gateway
+  # ─────────────────────────────────────────
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: shopstream-nginx
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - frontend
+      - product-service
+      - order-service
+    networks:
+      - shopstream-network
+
+# ─────────────────────────────────────────
+# 💾 Persistent Volumes
+# ─────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  rabbitmq_data:
+    driver: local
+
+# ─────────────────────────────────────────
+# 🌐 Custom Network
+# ─────────────────────────────────────────
+networks:
+  shopstream-network:
+    driver: bridge
+    name: shopstream-network
